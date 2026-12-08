@@ -1,7 +1,7 @@
 name: WNGMN Night Audit
 on:
   schedule:
-    - cron: '0 23 * * *'  # 23:00 UTC+1 = 22:00 UTC
+    - cron: '0 22 * * *'  # 23:00 Brussels (UTC+1) = 22:00 UTC
   workflow_dispatch:
 
 jobs:
