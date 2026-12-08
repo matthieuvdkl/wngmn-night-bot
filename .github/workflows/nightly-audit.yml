@@ -1,46 +1,52 @@
 name: WNGMN Night Audit
 on:
   schedule:
-    - cron: '0 23 * * *'  # Daily at 23:00 UTC+1 = 22:00 UTC (night hours)
-  workflow_dispatch:  # Manual trigger for debugging
+    - cron: '0 23 * * *'  # 23:00 UTC+1 = 22:00 UTC
+  workflow_dispatch:
 
 jobs:
   audit:
     runs-on: ubuntu-latest
-    
+
     steps:
-      - name: Checkout WNGMN codebase
+      - name: Checkout bot repo
+        uses: actions/checkout@v4
+
+      - name: Checkout covershift-box source
         uses: actions/checkout@v4
         with:
-          repository: wngmn-wagons/wngmn  # Ajuster le repo cible
-          token: ${{ secrets.WNGMN_GITHUB_TOKEN }}  # Token avec lecture seule + push sur branches temp
-  
-      - name: Setup Node.js & Python
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-      
+          repository: matthieuvdkl/covershift-box
+          token: ${{ secrets.WNGMN_GITHUB_TOKEN }}
+          path: ./covershift-box
+          fetch-depth: 0
+
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      
-      - name: Install dependencies
-        run: |
-          npm ci --include=dev 2>/dev/null || echo "No package-lock.json, skipped"
-          pip install black flake8 mypy bandit security-py pytest httpx requests 2>&1
-      
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
       - name: Run Night Bot Audit
         env:
-          # GitHub token for PR creation (separately stored)
           GITHUB_TOKEN: ${{ secrets.WNGMN_GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}  # Si besoin pour npm auth
+          WNGMN_REPO: ${{ github.workspace }}/covershift-box
+          WNGMN_OUTPUT_DIR: ${{ github.workspace }}/docs
         run: |
-          cd nightbot || exit 1
-          python src/code_scanner.py --output-dir /wngmn-nightbot/docs
-  
+          mkdir -p docs
+          python src/code_scanner.py
+
       - name: Upload audit report
         uses: actions/upload-artifact@v4
         with:
           name: WNGMN-audit-report
-          path: /wngmn-nightbot/docs/WNGMN-night-audit.md
+          path: docs/WNGMN-night-audit.md
+
+      - name: Generate PR (if issues found)
+        env:
+          GITHUB_TOKEN: ${{ secrets.WNGMN_GITHUB_TOKEN }}
+          WNGMN_REPO: ${{ github.workspace }}/covershift-box
+          WNGMN_OUTPUT_DIR: ${{ github.workspace }}/docs
+        run: |
+          python src/pr_generator.py || true
