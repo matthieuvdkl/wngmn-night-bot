@@ -1,0 +1,7 @@
+# Ignore binary diffs
+*.* -diff
+*.exe -diff
+*.dll -diff
+*.so -diff
+*.pyc -diff
+__pycache__/ -diff

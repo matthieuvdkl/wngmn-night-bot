@@ -1,0 +1,46 @@
+name: WNGMN Night Audit
+on:
+  schedule:
+    - cron: '0 23 * * *'  # Daily at 23:00 UTC+1 = 22:00 UTC (night hours)
+  workflow_dispatch:  # Manual trigger for debugging
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout WNGMN codebase
+        uses: actions/checkout@v4
+        with:
+          repository: wngmn-wagons/wngmn  # Ajuster le repo cible
+          token: ${{ secrets.WNGMN_GITHUB_TOKEN }}  # Token avec lecture seule + push sur branches temp
+  
+      - name: Setup Node.js & Python
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Install dependencies
+        run: |
+          npm ci --include=dev 2>/dev/null || echo "No package-lock.json, skipped"
+          pip install black flake8 mypy bandit security-py pytest httpx requests 2>&1
+      
+      - name: Run Night Bot Audit
+        env:
+          # GitHub token for PR creation (separately stored)
+          GITHUB_TOKEN: ${{ secrets.WNGMN_GITHUB_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}  # Si besoin pour npm auth
+        run: |
+          cd nightbot || exit 1
+          python src/code_scanner.py --output-dir /wngmn-nightbot/docs
+  
+      - name: Upload audit report
+        uses: actions/upload-artifact@v4
+        with:
+          name: WNGMN-audit-report
+          path: /wngmn-nightbot/docs/WNGMN-night-audit.md
