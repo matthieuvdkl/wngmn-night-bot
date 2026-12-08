@@ -122,8 +122,78 @@ def generate_pr_content(audit_results: list) -> tuple[str, str]:
     return " ".join(title.split()), "\n".join(body_lines)
 
 
-def create_github_pr(repo: str, title: str, body: str, branch_name: str, token: str) -> str | None:
-    """Create a PR using GitHub API (branch + PR)."""
+def create_branch_with_commit(repo: str, branch_name: str, base_sha: str, files: dict, token: str) -> str | None:
+    """Create a branch with commits using the GitHub Contents API.
+    files: dict of {path: content_string}
+    Returns the branch name on success."""
+    import requests
+
+    api_base = "https://api.github.com"
+    headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github+json"}
+
+    try:
+        # Create branch from base
+        resp = requests.post(
+            f"{api_base}/repos/{repo}/git/refs",
+            json={"ref": f"refs/heads/{branch_name}", "sha": base_sha},
+            headers=headers, timeout=10
+        )
+        if resp.status_code not in [201, 422]:
+            log(f"Failed to create branch: HTTP {resp.status_code}")
+            return None
+        log(f"Branch ready: {branch_name}")
+
+        # Commit each file (or all in one commit using tree API)
+        # For simplicity: commit files one by one on top of each other
+        last_commit_sha = base_sha
+        for path, content in files.items():
+            # Get current blob SHA for this path at last_commit
+            blob_resp = requests.get(
+                f"{api_base}/repos/{repo}/contents/{path}?ref={branch_name}",
+                headers=headers, timeout=10
+            )
+            if blob_resp.status_code == 200:
+                # Update existing file
+                import base64
+                resp = requests.put(
+                    f"{api_base}/repos/{repo}/contents/{path}",
+                    json={
+                        "message": f"Night Bot: add audit report for {path}",
+                        "content": base64.b64encode(content.encode()).decode(),
+                        "sha": blob_resp.json()["sha"],
+                        "branch": branch_name
+                    },
+                    headers=headers, timeout=10
+                )
+            else:
+                # Create new file
+                import base64
+                resp = requests.put(
+                    f"{api_base}/repos/{repo}/contents/{path}",
+                    json={
+                        "message": f"Night Bot: add audit report",
+                        "content": base64.b64encode(content.encode()).decode(),
+                        "branch": branch_name
+                    },
+                    headers=headers, timeout=10
+                )
+
+            if resp.status_code in [200, 201]:
+                log(f"  Committed: {path}")
+                last_commit_sha = resp.json()["commit"]["sha"]
+            else:
+                log(f"  Failed to commit {path}: HTTP {resp.status_code}")
+                return None
+
+        return branch_name
+
+    except Exception as e:
+        log(f"Exception creating branch/commit: {e}")
+        return None
+
+
+def create_github_pr(repo: str, title: str, body: str, branch_name: str, token: str, base_sha: str) -> str | None:
+    """Create a PR using GitHub API."""
     import requests
 
     if not token:
@@ -132,38 +202,12 @@ def create_github_pr(repo: str, title: str, body: str, branch_name: str, token: 
     api_base = "https://api.github.com"
     headers = {"Authorization": f"token {token}", "Accept": "application/vnd.github+json"}
 
-    # Get default branch SHA
     try:
-        resp = requests.get(f"{api_base}/repos/{repo}", headers=headers, timeout=10)
-        if resp.status_code != 200:
-            log(f"Failed to fetch repo info: HTTP {resp.status_code}")
-            return None
-        default_branch = resp.json().get("default_branch", "main")
-        log(f"Default branch: {default_branch}")
-
-        # Get the SHA of the default branch
-        resp = requests.get(f"{api_base}/repos/{repo}/git/ref/heads/{default_branch}", headers=headers, timeout=10)
-        if resp.status_code != 200:
-            log(f"Failed to get branch ref: HTTP {resp.status_code}")
-            return None
-        base_sha = resp.json()["object"]["sha"]
-        log(f"Base SHA: {base_sha[:7]}")
-
-        # Create branch
-        branch_data = {"ref": f"refs/heads/{branch_name}", "sha": base_sha}
-        resp = requests.post(f"{api_base}/repos/{repo}/git/refs", json=branch_data, headers=headers, timeout=10)
-        if resp.status_code not in [201, 422]:
-            log(f"Failed to create branch: HTTP {resp.status_code} — {resp.text[:150]}")
-            # 422 = branch already exists, that's OK
-        else:
-            log(f"Branch created: {branch_name}")
-
-        # Create PR
         pr_data = {
             "title": title,
             "body": body,
             "head": branch_name,
-            "base": default_branch,
+            "base": "main",
             "maintainer_can_modify": True
         }
         resp = requests.post(f"{api_base}/repos/{repo}/pulls", json=pr_data, headers=headers, timeout=10)
@@ -196,12 +240,6 @@ def main():
     log(f"Branch: {branch_name}")
 
     # Get the repo from WNGMN_REPO env or derive from git remote
-    repo_env = os.environ.get("WNGMN_REPO", "")
-    if repo_env and "github.com" in repo_env and "matthieuvdkl" in repo_env:
-        # It's a path, not a URL — need to derive remote
-        pass
-
-    # Try to get remote from git
     repo = "matthieuvdkl/covershift-box"
     try:
         remotes = subprocess.run(
@@ -217,8 +255,44 @@ def main():
     except Exception:
         log("Could not determine remote, using default matthieuvdkl/covershift-box")
 
+    # Get default branch and its SHA
+    import requests
+    api_base = "https://api.github.com"
+    headers = {"Authorization": f"token {GITHUB_TOKEN}", "Accept": "application/vnd.github+json"}
+
+    resp = requests.get(f"{api_base}/repos/{repo}", headers=headers, timeout=10)
+    if resp.status_code != 200:
+        log(f"Failed to fetch repo info: HTTP {resp.status_code}")
+        return 1
+    default_branch = resp.json().get("default_branch", "main")
+    log(f"Default branch: {default_branch}")
+
+    resp = requests.get(f"{api_base}/repos/{repo}/git/ref/heads/{default_branch}", headers=headers, timeout=10)
+    if resp.status_code != 200:
+        log(f"Failed to get {default_branch} ref: HTTP {resp.status_code}")
+        return 1
+    base_sha = resp.json()["object"]["sha"]
+    log(f"Base SHA: {base_sha[:7]}")
+
+    # Build files to commit on the bot branch
+    report_content = ""
+    if REPORT_PATH.exists():
+        report_content = REPORT_PATH.read_text()
+    results_content = json.dumps(audit_results, indent=2)
+
+    files_to_commit = {
+        "docs/nightbot-audit.md": report_content or "# WNGMN Night Audit\n\nNo report generated.",
+        "docs/nightbot-audit.json": results_content,
+    }
+
+    # Create branch with commits
+    branch_created = create_branch_with_commit(repo, branch_name, base_sha, files_to_commit, GITHUB_TOKEN)
+    if not branch_created:
+        log("Failed to create branch with commits — aborting")
+        return 1
+
     # Create PR
-    pr_url = create_github_pr(repo, title, body, branch_name, GITHUB_TOKEN)
+    pr_url = create_github_pr(repo, title, body, branch_name, GITHUB_TOKEN, base_sha)
 
     if pr_url:
         log(f"✅ PR created: {pr_url}")
