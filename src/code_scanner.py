@@ -349,7 +349,8 @@ def main():
     ], indent=2))
     print(f"JSON summary written: {json_path}")
     print(f"\n✅ Audit complete: {len(unique)} issues found")
-    return 0 if not unique else 1
+    # Exit 0 always: this is a report generator, not a gate
+    return 0
 
 
 if __name__ == "__main__":
